@@ -7,14 +7,6 @@ from langgraph.types import Command
 st.title("Customer Support Agent")
 
 
-# Session state
-if "config" not in st.session_state:
-    st.session_state.config = None
-
-if "result" not in st.session_state:
-    st.session_state.result = None
-
-
 customer_id = st.text_input(
     "Customer ID",
     value="12345"
@@ -23,6 +15,15 @@ customer_id = st.text_input(
 customer_message = st.text_area(
     "Customer message"
 )
+
+
+if "config" not in st.session_state:
+    st.session_state.config = None
+
+
+if "result" not in st.session_state:
+    st.session_state.result = None
+
 
 
 def run_agent():
@@ -35,15 +36,18 @@ def run_agent():
 
     st.session_state.config = config
 
+
     initial_state = {
         "customer_id": customer_id,
         "customer_message": customer_message
     }
 
+
     return graph.invoke(
         initial_state,
         config=config
     )
+
 
 
 def resume_agent(decision, notes=""):
@@ -59,55 +63,47 @@ def resume_agent(decision, notes=""):
     )
 
 
-# Start workflow
+
+# ==========================
+# START WORKFLOW
+# ==========================
+
 if st.button("Submit"):
 
-    st.session_state.result = run_agent()
+    result = run_agent()
+
+    st.session_state.result = result
 
 
 
-# Display result
+# ==========================
+# DISPLAY RESULT
+# ==========================
+
 if st.session_state.result:
 
     result = st.session_state.result
 
 
-    # Ticket Analysis
+    # Ticket analysis
+
     st.subheader("Ticket Analysis")
 
-
-    col1, col2, col3 = st.columns(3)
-
-    with col1:
-        st.metric(
-            "Category",
-            result.get("classification_category", "")
-        )
-
-    with col2:
-        st.metric(
-            "Priority",
-            result.get("classification_priority", "")
-        )
-
-    with col3:
-        st.metric(
-            "Confidence",
-            result.get("classification_confidence", "")
-        )
-
-
     st.write(
-        f"**Intent:** {result.get('classification_intent', '')}"
-    )
-
-    st.write(
-        f"**Sentiment:** {result.get('classification_sentiment', '')}"
+        {
+            "Category": result.get("classification_category"),
+            "Intent": result.get("classification_intent"),
+            "Priority": result.get("classification_priority"),
+            "Sentiment": result.get("classification_sentiment"),
+            "Confidence": result.get("classification_confidence"),
+        }
     )
 
 
+    # ==========================
+    # HUMAN REVIEW
+    # ==========================
 
-    # Human-in-the-loop
     if "__interrupt__" in result:
 
         interrupt_data = result["__interrupt__"][0].value
@@ -118,25 +114,16 @@ if st.session_state.result:
         )
 
 
-        # First review
+        # Classification review
+
         if interrupt_data["stage"] == "classification_review":
+
 
             st.subheader("Classification Review")
 
 
-            classification = interrupt_data["classification"]
-
-
             st.write(
-                f"""
-                Category: {classification["category"]}
-
-                Intent: {classification["intent"]}
-
-                Priority: {classification["priority"]}
-
-                Confidence: {classification["confidence"]}
-                """
+                interrupt_data["classification"]
             )
 
 
@@ -152,8 +139,11 @@ if st.session_state.result:
                         "Classification approved from Streamlit"
                     )
 
+
                     st.session_state.result = response
+
                     st.rerun()
+
 
 
             with col2:
@@ -165,66 +155,116 @@ if st.session_state.result:
                         "Escalated from Streamlit"
                     )
 
+
                     st.session_state.result = response
+
                     st.rerun()
 
 
 
         # Final response review
+
         elif interrupt_data["stage"] == "final_response_review":
 
-            st.subheader("Draft Response")
+
+            st.subheader("Generated Response")
 
 
-            st.text_area(
-                "Generated answer",
-                interrupt_data["draft_response"],
-                height=250
+            st.write(
+                interrupt_data["draft_response"]
             )
 
 
             col1, col2 = st.columns(2)
 
 
+
             with col1:
 
                 if st.button("Approve Response ✅"):
+
 
                     response = resume_agent(
                         "approve",
                         "Final response approved from Streamlit"
                     )
 
+
                     st.session_state.result = response
+
                     st.rerun()
+
 
 
             with col2:
 
                 if st.button("Escalate Response 🚨"):
 
+
                     response = resume_agent(
                         "escalate",
                         "Final response escalated from Streamlit"
                     )
 
+
                     st.session_state.result = response
+
                     st.rerun()
 
 
 
     else:
 
+
+        # ==========================
+        # COMPLETED WORKFLOW
+        # ==========================
+
         st.success(
             f"Workflow completed - Status: {result.get('status')}"
         )
 
 
-        st.subheader("Final Response")
+        # ==========================
+        # RETRIEVED DOCUMENTS
+        # ==========================
+
+        if "retrieved_docs" in result:
+
+
+            st.subheader(
+                "Retrieved Documents"
+            )
+
+
+            for doc in result["retrieved_docs"]:
+
+
+                st.write(
+                    {
+                        "Title": doc["title"],
+                        "Category": doc["category"],
+                        "Score": round(doc.get("score", 0), 4),
+                        "Content": doc["content"]
+                    }
+                )
+
+
+                st.divider()
+
+
+
+        # ==========================
+        # FINAL RESPONSE
+        # ==========================
+
+        st.subheader(
+            "Final Response"
+        )
 
 
         st.text_area(
             "Customer answer",
-            result.get("final_response", ""),
-            height=250
+            value=result.get("final_response", ""),
+            height=300
         )

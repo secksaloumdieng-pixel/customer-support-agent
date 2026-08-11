@@ -10,3 +10,5 @@ checkpoints.db-wal
 
 .streamlit/
 .DS_Store
+
+faiss_index/

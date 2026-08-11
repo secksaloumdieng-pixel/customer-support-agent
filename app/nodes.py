@@ -1,143 +1,234 @@
 from app.state import State
+
 from app.llm_service import (
     classify_with_llm,
     resolve_with_llm
 )
+
 from app.retrieval import simple_retrieve
 
 from langgraph.types import interrupt
 
 
 
-def classify_ticket(state: State) -> State:
+# ==========================
+# CLASSIFY TICKET
+# ==========================
+
+def classify_ticket(state: State):
 
     result = classify_with_llm(
         state["customer_message"]
     )
 
-    initial_route = (
-        "retrieve"
-        if result.category in [
-            "billing",
-            "technical",
-            "order",
-            "account"
-        ]
-        else "escalate"
+    state["classification_category"] = result.category
+    state["classification_intent"] = result.intent
+    state["classification_priority"] = result.priority
+    state["classification_sentiment"] = result.sentiment
+    state["classification_confidence"] = result.confidence
+    state["classification_rationale"] = result.rationale
+
+    state["initial_route"] = "retrieve"
+
+    state["status"] = "classified"
+
+    return state
+
+
+
+# ==========================
+# CLASSIFICATION HUMAN REVIEW
+# ==========================
+
+def approval_gate(state: State):
+
+    decision = interrupt(
+        {
+            "stage": "classification_review",
+            "message": "Review ticket classification and approve routing.",
+            "ticket": state["customer_message"],
+            "classification": {
+                "category": state["classification_category"],
+                "intent": state["classification_intent"],
+                "priority": state["classification_priority"],
+                "sentiment": state["classification_sentiment"],
+                "confidence": state["classification_confidence"],
+                "rationale": state["classification_rationale"],
+                "proposed_route": state["initial_route"]
+            },
+            "expected_reply_format": {
+                "decision": "approved | escalate",
+                "notes": "optional reviewer notes"
+            }
+        }
     )
 
-    return {
-        "classification_category": result.category,
-        "classification_intent": result.intent,
-        "classification_priority": result.priority,
-        "classification_sentiment": result.sentiment,
-        "classification_confidence": result.confidence,
-        "classification_rationale": result.rationale,
-        "initial_route": initial_route,
-        "status": "classified",
-    }
+    state["approval_decision"] = decision["decision"]
+
+    state["approval_notes"] = decision.get(
+        "notes",
+        ""
+    )
+
+    return state
 
 
 
-def approval_gate(state: State) -> State:
-
-    if (
-        state.get("classification_priority") in [
-            "high",
-            "urgent"
-        ]
-        or state.get("classification_confidence", 0) < 0.70
-        or state.get("classification_category") in [
-            "billing",
-            "account"
-        ]
-    ):
-
-        decision = interrupt(
-            {
-                "stage": "classification_review",
-                "message": "Review ticket classification and approve routing.",
-                "ticket": state["customer_message"],
-                "classification": {
-                    "category": state["classification_category"],
-                    "intent": state["classification_intent"],
-                    "priority": state["classification_priority"],
-                    "sentiment": state["classification_sentiment"],
-                    "confidence": state["classification_confidence"],
-                    "rationale": state["classification_rationale"],
-                    "proposed_route": state["initial_route"],
-                },
-                "expected_reply_format": {
-                    "decision": "approved | escalate",
-                    "notes": "optional reviewer notes"
-                }
-            }
-        )
-
-        return {
-            "approval_decision": decision["decision"],
-            "approval_notes": decision.get("notes", "")
-        }
-
-
-    return {
-        "approval_decision": "approved",
-        "approval_notes": "Auto approved"
-    }
-
-
+# ==========================
+# ROUTE AFTER APPROVAL
+# ==========================
 
 def route_after_approval(state: State):
 
     if state.get("approval_decision") == "escalate":
         return "escalate_case"
 
-    if state.get("initial_route") == "retrieve":
-        return "retrieve_knowledge"
-
-    return "escalate_case"
+    return "retrieve_knowledge"
 
 
 
-def retrieve_knowledge(state: State) -> State:
+# ==========================
+# RETRIEVE KNOWLEDGE
+# ==========================
+
+def retrieve_knowledge(state: State):
 
     docs = simple_retrieve(
         query=state["customer_message"],
-        category=state["classification_category"],
+        category=state.get(
+            "classification_category",
+            "general"
+        ),
         top_k=3
     )
 
-    return {
-        "retrieved_docs": docs,
-        "status": "knowledge_retrieved"
-    }
+
+    if not docs:
+
+        state["retrieved_docs"] = []
+
+        state["needs_escalation"] = True
+
+        state["escalation_reason"] = (
+            "Low retrieval confidence"
+        )
+
+        state["status"] = "escalated"
+
+        return state
 
 
 
-def draft_resolution(state: State) -> State:
+    state["retrieved_docs"] = docs
 
-    result = resolve_with_llm(state)
+    state["status"] = "knowledge_retrieved"
 
-    return {
-        "draft_response": result.draft_response,
-        "needs_escalation": result.needs_escalation,
-        "escalation_reason": result.escalation_reason,
-        "resolution_confidence": result.confidence,
-        "status": "draft_ready"
-    }
+    return state
 
 
 
-def final_review_gate(state: State) -> State:
+# ==========================
+# DRAFT RESPONSE
+# ==========================
+
+def draft_resolution(state: State):
+
+    result = resolve_with_llm(
+        state
+    )
+
+
+    state["draft_response"] = result.draft_response
+
+    state["resolution_confidence"] = result.confidence
+
+    state["needs_escalation"] = result.needs_escalation
+
+    state["escalation_reason"] = result.escalation_reason
+
+    state["status"] = "draft_ready"
+
+
+    return state
+
+
+
+# ==========================
+# ROUTE AFTER RESOLUTION
+# ==========================
+
+def route_resolution_or_escalation(state: State):
+
+    if state.get("needs_escalation"):
+
+        return "escalate_case"
+
+
+    return "resolve_case"
+
+
+
+# ==========================
+# RESOLVE CASE
+# ==========================
+
+def resolve_case(state: State):
+
+    state["final_response"] = state.get(
+        "draft_response",
+        ""
+    )
+
+    state["status"] = "resolved"
+
+    return state
+
+
+
+# ==========================
+# ESCALATE CASE
+# ==========================
+
+def escalate_case(state: State):
+
+    state["final_response"] = (
+        "Your case has been escalated to a "
+        "human support specialist. "
+        f"Reason: {state.get('escalation_reason', '')}"
+    )
+
+    state["status"] = "escalated"
+
+    return state
+
+
+
+# ==========================
+# FINAL REVIEW
+# ==========================
+
+def final_review_gate(state: State):
 
     decision = interrupt(
         {
             "stage": "final_response_review",
             "message": "Approve, edit, or escalate the drafted response.",
-            "draft_response": state["draft_response"],
-            "needs_escalation": state["needs_escalation"],
-            "escalation_reason": state["escalation_reason"],
-            "confidence": state["resolution_confidence"],
+            "draft_response": state.get(
+                "draft_response",
+                ""
+            ),
+            "needs_escalation": state.get(
+                "needs_escalation",
+                False
+            ),
+            "escalation_reason": state.get(
+                "escalation_reason",
+                ""
+            ),
+            "confidence": state.get(
+                "resolution_confidence",
+                0
+            ),
             "expected_reply_format": {
                 "decision": "approve | edit | escalate",
                 "edited_response": "required only if decision=edit",
@@ -146,53 +237,32 @@ def final_review_gate(state: State) -> State:
         }
     )
 
-    if decision["decision"] == "edit":
 
-        return {
-            "final_response": decision["edited_response"],
-            "approval_notes": decision.get("notes", "")
-        }
+    if decision["decision"] == "approve":
 
+        state["final_response"] = state.get(
+            "draft_response",
+            ""
+        )
 
-    return {
-        "approval_decision": decision["decision"],
-        "approval_notes": decision.get("notes", "")
-    }
+        state["status"] = "resolved"
 
 
 
-def route_resolution_or_escalation(state: State):
+    elif decision["decision"] == "edit":
 
-    if state.get("approval_decision") == "escalate":
-        return "escalate_case"
+        state["final_response"] = decision.get(
+            "edited_response",
+            state.get("draft_response", "")
+        )
 
-    if state.get("needs_escalation"):
-        return "escalate_case"
-
-    return "resolve_case"
-
-
-
-def resolve_case(state: State) -> State:
-
-    return {
-        "final_response": state["draft_response"],
-        "status": "resolved"
-    }
+        state["status"] = "resolved"
 
 
 
-def escalate_case(state: State) -> State:
+    elif decision["decision"] == "escalate":
 
-    reason = state.get("escalation_reason")
+        return escalate_case(state)
 
-    if not reason:
-        reason = "Human reviewer requested escalation"
 
-    return {
-        "final_response": (
-            "Your case has been escalated to a human support specialist. "
-            f"Reason: {reason}."
-        ),
-        "status": "escalated"
-    }
+    return state
