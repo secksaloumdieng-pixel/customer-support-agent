@@ -1,0 +1,12 @@
+.venv/
+.env
+
+__pycache__/
+*.pyc
+
+checkpoints.db
+checkpoints.db-shm
+checkpoints.db-wal
+
+.streamlit/
+.DS_Store
